@@ -1,3 +1,4 @@
+#include <string.h>
 #include <ultra64.h>
 #include "internal.h"
 #include "mp3.h"
@@ -35,14 +36,23 @@ s32 mp3util000461c0(u8 *buffer, s32 *a2, s32 a3, struct mp3decfourbytes *v8, s32
 	return v8->unk02;
 }
 
+// The 4 bytes at a bit position: any byte, a u32 read there was misaligned (a fault on armv7 once paired with
+// another access). memcpy, as the N64's lwl/lwr.
+static inline u32 mp3utilLoad32(const void *ptr)
+{
+	u32 value;
+	memcpy(&value, ptr, sizeof(value));
+	return value;
+}
+
 s32 mp3util00046290(u32 *ptr, u8 s1, u8 t0)
 {
-	return *ptr << (t0 & 7) >> (32 - s1);
+	return mp3utilLoad32(ptr) << (t0 & 7) >> (32 - s1);
 }
 
 s32 mp3utilGetBits(u8 *buffer, s32 *count, s32 numbits)
 {
-	const s32 result = PD_BE32(*(u32 *)(buffer + (*count >> 3))) << (*count & 7) >> (32 - numbits);
+	const s32 result = PD_BE32(mp3utilLoad32(buffer + (*count >> 3))) << (*count & 7) >> (32 - numbits);
 	*count += numbits;
 	return result;
 }

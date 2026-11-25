@@ -2462,7 +2462,7 @@ void playerTickChrFade(void)
 		}
 
 		if (chr) {
-			chr->fadealpha = (s8)(frac * 255);
+			chr->fadealpha = (s8)(s32)(frac * 255); // (through s32: above 127 the float to s8 was undefined)
 		}
 	}
 }

@@ -4210,7 +4210,8 @@ void dialogTick(struct menudialog *dialog, struct menuinputs *inputs, u32 tickfl
 			dialog->type = dialog->type2;
 		}
 
-		dialog->colourweight = dialog->transitionfrac * 255.0f;
+		// (only used while transitionfrac >= 0: -1 * 255 to a u32 was undefined - 0 on ARM, wrapped on x86)
+		dialog->colourweight = dialog->transitionfrac < 0.0f ? 0 : dialog->transitionfrac * 255.0f;
 	}
 
 	// When fully open and ready, the dialog shows the text fully opaque for
@@ -4702,7 +4703,7 @@ void func0f0fa6ac(void)
 #ifdef ANDROID
 extern void inputUpdateMouse(void);
 static bool updateSelectedItem = false;
-extern bool isLeftMouseButtonDown;
+extern s32 isLeftMouseButtonDown; // (input.c)
 #endif
 
 void menuProcessInput(void)

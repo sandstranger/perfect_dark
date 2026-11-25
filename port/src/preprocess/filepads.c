@@ -41,12 +41,23 @@ struct n64_waygroup {
 	s32 step;
 };
 
+// (the N64 data read byte-wise: a u32 read there could be misaligned)
+static inline u32 padLoadBE32(const u8 *ptr)
+{
+	u32 value;
+	memcpy(&value, ptr, sizeof(value));
+	return PD_BE32(value);
+}
+
 static u32 convertPads(u8 *dst, u32 dstpos, u8 *src, u32 srcpos, int num_pads)
 {
 	u16 *src_offsets = (u16 *) &src[srcpos];
 	u16 *dst_offsets = (u16 *) &dst[dstpos];
 
 	dstpos += num_pads * sizeof(u16);
+	// (the pads 4 byte aligned: after an odd number of u16 offsets all their u32 and f32 fields were only 2 byte
+	// aligned - here and where the game reads them, a fault on armv7 once the compiler pairs accesses)
+	dstpos = (dstpos + 3) & ~3u;
 
 	for (int i = 0; i < num_pads; i++) {
 		srcpos = PD_BE16(src_offsets[i]);
@@ -54,7 +65,7 @@ static u32 convertPads(u8 *dst, u32 dstpos, u8 *src, u32 srcpos, int num_pads)
 		dst_offsets[i] = (dstpos);
 
 		// Header
-		u32 n64_padheader = PD_BE32(*(u32 *) &src[srcpos]);
+		u32 n64_padheader = padLoadBE32(&src[srcpos]);
 		struct padheader *host_padheader = (struct padheader *) &dst[dstpos];
 		u32 flags = (n64_padheader >> 14) & 0x3ffff;
 
@@ -75,12 +86,11 @@ static u32 convertPads(u8 *dst, u32 dstpos, u8 *src, u32 srcpos, int num_pads)
 			srcpos += 8;
 			dstpos += 8;
 		} else {
-			u32 *srcptr = (u32 *) &src[srcpos];
 			u32 *dstptr = (u32 *) &dst[dstpos];
 
-			dstptr[0] = PD_BE32(srcptr[0]);
-			dstptr[1] = PD_BE32(srcptr[1]);
-			dstptr[2] = PD_BE32(srcptr[2]);
+			dstptr[0] = padLoadBE32(&src[srcpos]);
+			dstptr[1] = padLoadBE32(&src[srcpos + 4]);
+			dstptr[2] = padLoadBE32(&src[srcpos + 8]);
 
 			srcpos += 12;
 			dstpos += 12;
@@ -88,12 +98,11 @@ static u32 convertPads(u8 *dst, u32 dstpos, u8 *src, u32 srcpos, int num_pads)
 
 		// Up
 		if ((flags & (PADFLAG_UPALIGNTOX | PADFLAG_UPALIGNTOY | PADFLAG_UPALIGNTOZ)) == 0) {
-			u32 *srcptr = (u32 *) &src[srcpos];
 			u32 *dstptr = (u32 *) &dst[dstpos];
 
-			dstptr[0] = PD_BE32(srcptr[0]);
-			dstptr[1] = PD_BE32(srcptr[1]);
-			dstptr[2] = PD_BE32(srcptr[2]);
+			dstptr[0] = padLoadBE32(&src[srcpos]);
+			dstptr[1] = padLoadBE32(&src[srcpos + 4]);
+			dstptr[2] = padLoadBE32(&src[srcpos + 8]);
 
 			srcpos += 12;
 			dstpos += 12;
@@ -101,12 +110,11 @@ static u32 convertPads(u8 *dst, u32 dstpos, u8 *src, u32 srcpos, int num_pads)
 
 		// Look
 		if ((flags & (PADFLAG_LOOKALIGNTOX | PADFLAG_LOOKALIGNTOY | PADFLAG_LOOKALIGNTOZ)) == 0) {
-			u32 *srcptr = (u32 *) &src[srcpos];
 			u32 *dstptr = (u32 *) &dst[dstpos];
 
-			dstptr[0] = PD_BE32(srcptr[0]);
-			dstptr[1] = PD_BE32(srcptr[1]);
-			dstptr[2] = PD_BE32(srcptr[2]);
+			dstptr[0] = padLoadBE32(&src[srcpos]);
+			dstptr[1] = padLoadBE32(&src[srcpos + 4]);
+			dstptr[2] = padLoadBE32(&src[srcpos + 8]);
 
 			srcpos += 12;
 			dstpos += 12;
@@ -114,15 +122,14 @@ static u32 convertPads(u8 *dst, u32 dstpos, u8 *src, u32 srcpos, int num_pads)
 
 		// Bbox
 		if (flags & PADFLAG_HASBBOXDATA) {
-			u32 *srcptr = (u32 *) &src[srcpos];
 			u32 *dstptr = (u32 *) &dst[dstpos];
 
-			dstptr[0] = PD_BE32(srcptr[0]);
-			dstptr[1] = PD_BE32(srcptr[1]);
-			dstptr[2] = PD_BE32(srcptr[2]);
-			dstptr[3] = PD_BE32(srcptr[3]);
-			dstptr[4] = PD_BE32(srcptr[4]);
-			dstptr[5] = PD_BE32(srcptr[5]);
+			dstptr[0] = padLoadBE32(&src[srcpos]);
+			dstptr[1] = padLoadBE32(&src[srcpos + 4]);
+			dstptr[2] = padLoadBE32(&src[srcpos + 8]);
+			dstptr[3] = padLoadBE32(&src[srcpos + 12]);
+			dstptr[4] = padLoadBE32(&src[srcpos + 16]);
+			dstptr[5] = padLoadBE32(&src[srcpos + 20]);
 
 			srcpos += 4 * 6;
 			dstpos += 4 * 6;
@@ -245,7 +252,7 @@ static u32 convertCover(u8 *dst, u32 dstpos, u8 *src, u32 srcpos, int num_covers
 #ifdef ANDROID
 #define ALIGN_4(v) (((v) + 3) & ~3)
 #else
-#define ALIGN_4(v)
+#define ALIGN_4(v) (v)
 #endif
 
 static u32 convertPadsFile(u8 *dst, u8 *src)

@@ -8,6 +8,12 @@ f32 floorf(f32 value)
 {
 	f32 fvalue;
 
+	// (from 2^23 on a float is a whole number - and beyond the s32 range the conversion below was undefined; it also
+	// serves the port's C++ std::floor. NaN stays NaN.)
+	if (!(value > -8388608.0f && value < 8388608.0f)) {
+		return value;
+	}
+
 	if (value >= 0) {
 		return (s32)value;
 	}

@@ -1668,6 +1668,16 @@ static void gfx_adjust_viewport_or_scissor(XYWidthHeight* area, bool preserve_as
     float y1 = (SCREEN_HEIGHT - area->y) * RATIO_Y;
     float x2 = (area->x + area->width) * RATIO_X;
     float y2 = (SCREEN_HEIGHT - area->y + area->height) * RATIO_Y;
+
+    // An inverted scissor (lrx < ulx or lry < uly in its 12-bit fields) is about 2^32 wide or high: out of the int
+    // and uint32 ranges the conversions below were undefined (ARM saturated, x86 wrapped). Still huge - nothing
+    // clipped, as before - but representable.
+    if (x2 > 1048576.0f) {
+        x2 = 1048576.0f;
+    }
+    if (y2 > 1048576.0f) {
+        y2 = 1048576.0f;
+    }
     
     area->x = std::floor(x1);
     area->y = std::floor(y1);

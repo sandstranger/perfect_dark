@@ -1045,11 +1045,14 @@ static u32 convertPaths(u8 *dst, u8 *src)
 
 	while (true) {
 		PD_CONV_PTR(dstpath->pads, srcpath->ptr_pads, s32*);
+
+		// (the end marker is only its pointer, see the size returned: its other fields were written past it - past the
+		// buffer for a setup file that ends with its paths)
+		if (srcpath->ptr_pads == 0) break;
+
 		PD_CONV_VAL(dstpath->id, srcpath->id);
 		PD_CONV_VAL(dstpath->flags, srcpath->flags);
 		PD_CONV_VAL(dstpath->len, srcpath->len);
-
-		if (srcpath->ptr_pads == 0) break;
 
 		dstpath++;
 		srcpath++;
@@ -1088,10 +1091,11 @@ static u32 convertAiLists(u8* dst, u8* src)
 	while (true) {
 		// at this point these fields are already converted, so we just assign
 		dstailist->list = (u8 *)(uintptr_t)srcailist->ptr_list;
-		dstailist->id = srcailist->id;
 
-
+		// (the end marker is only its pointer, as for the paths)
 		if (srcailist->ptr_list == 0) break;
+
+		dstailist->id = srcailist->id;
 
 		dstailist++;
 		srcailist++;

@@ -254,6 +254,10 @@ void schedAudioFrame(OSSched *sc)
 	}
 }
 
+#ifdef ANDROID
+void mainAndroidFrame(void); // (main.c)
+#endif
+
 /**
  * Handle a retrace (vsync) event.
  *
@@ -289,6 +293,9 @@ void schedEndFrame(OSSched *sc)
 	}
 
 	inputUpdate();
+#ifdef ANDROID
+	mainAndroidFrame(); // (what the launcher asks through JNA)
+#endif
 
 	joyStartReadData(&g_PiMesgQueue);
 	joyReadData();

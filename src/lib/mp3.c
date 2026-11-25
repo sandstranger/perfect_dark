@@ -40,7 +40,7 @@
 struct mp3vars g_Mp3Vars;
 struct asistream *g_AsiStream;
 
-s32 func00038ba8(s32 arg0, u8 *arg1, s32 arg2, s32 arg3);
+s32 func00038ba8(s32 arg0, void *arg1, s32 arg2, s32 arg3);
 
 extern f32 *var8009c6d8;
 extern f32 *var8009c6dc;
@@ -392,7 +392,8 @@ void func00038b90(void *fn)
 	g_Mp3Vars.var8009c3dc = fn;
 }
 
-s32 func00038ba8(s32 arg0, u8 *arg1, s32 arg2, s32 arg3)
+// (void *arg1: called through mp3's unk04, s32 (*)(s32, void *, s32, s32) - another type was undefined)
+s32 func00038ba8(s32 arg0, void *arg1, s32 arg2, s32 arg3)
 {
 	uintptr_t sp1c;
 	ALDMAproc proc;

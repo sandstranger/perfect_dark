@@ -766,7 +766,8 @@ static bool modelasmIterateThings1(void)
 			v1 = t2ptr8[2];
 			s3 = 1;
 
-			if (v1 < 16) {
+			// (no bits, nothing read: s3 <<= -1 was undefined - 1 << 31 on mips and x86, 0 on armv7)
+			if (v1 > 0 && v1 < 16) {
 				v0 = v1 - 1;
 				s3 <<= v0;
 				s4 = 16;
@@ -791,7 +792,8 @@ static bool modelasmIterateThings1(void)
 			v1 = t2ptr8[5];
 			s3 = 1;
 
-			if (v1 < 16) {
+			// (no bits, nothing read: s3 <<= -1 was undefined - 1 << 31 on mips and x86, 0 on armv7)
+			if (v1 > 0 && v1 < 16) {
 				v0 = v1 - 1;
 				s3 <<= v0;
 				s4 = 16;
@@ -816,7 +818,8 @@ static bool modelasmIterateThings1(void)
 			v1 = t2ptr8[8];
 			s3 = 1;
 
-			if (v1 < 16) {
+			// (no bits, nothing read: s3 <<= -1 was undefined - 1 << 31 on mips and x86, 0 on armv7)
+			if (v1 > 0 && v1 < 16) {
 				v0 = v1 - 1;
 				s3 <<= v0;
 				s4 = 16;

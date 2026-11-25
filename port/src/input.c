@@ -469,10 +469,16 @@ static void rescanGameControllers(void)
 }
 
 #if ANDROID
-bool isLeftMouseButtonDown = false;
+// (an s32: the game code's bool, menu.c reads and writes it - a 1 byte C bool here, it read and wrote 3 more bytes of
+// the variable after it)
+s32 isLeftMouseButtonDown = false;
+static int rescanGameControllersRequested = 0;
 
-void rescanGameControllersForced(){
-    rescanGameControllers();
+// JNA, from the launcher's thread: the game thread rescans the controllers at its next inputUpdate - closing and
+// reopening them here pulled them from under it.
+__attribute__((used)) __attribute__((visibility("default")))
+void rescanGameControllersForced(void){
+    __atomic_store_n(&rescanGameControllersRequested, 1, __ATOMIC_RELEASE);
 }
 
 #endif
@@ -555,6 +561,17 @@ static int inputEventFilter(void *data, SDL_Event *event)
 
 	return 0;
 }
+
+#if ANDROID
+// Android sends the input events from its own threads (keys, touches, the mouse, pads: the UI thread; a virtual pad
+// attached through JNA) and an event watch runs on the sending thread: it rescanned the controllers and changed the
+// input state while the game thread used them. The game thread passes every event it polls here instead
+// (gfx_sdl_handle_events).
+void inputProcessEvent(SDL_Event *event)
+{
+	inputEventFilter(NULL, event);
+}
+#endif
 
 static inline void inputGetScancodeName(const SDL_Scancode sc, char *out, size_t len)
 {
@@ -746,17 +763,22 @@ s32 inputInit(void)
 		}
 	}
 #else
-    extern char* g_pathToSDLControllerDB;
-    if (SDL_GameControllerAddMappingsFromFile(g_pathToSDLControllerDB) < 0) {
+    extern const char *mainAndroidControllerDBPath(void);
+    const char *controllerDBPath = mainAndroidControllerDBPath();
+    if (!controllerDBPath) {
+        SDL_Log("No controller db from the launcher");
+    } else if (SDL_GameControllerAddMappingsFromFile(controllerDBPath) < 0) {
         SDL_Log("Couldn't load mappings: %s\n", SDL_GetError());
     } else{
-        SDL_Log("Custom controller db was loaded from: %s", g_pathToSDLControllerDB);
+        SDL_Log("Custom controller db was loaded from: %s", controllerDBPath);
     }
 #endif
     rescanGameControllers();
 
+#ifndef ANDROID
 	// since the main event loop is elsewhere, we can receive some events we need using a watcher
 	SDL_AddEventWatch(inputEventFilter, NULL);
+#endif
 
 	inputInitKeyNames();
 
@@ -946,6 +968,11 @@ void inputUpdateMouse(void)
 
 void inputUpdate(void)
 {
+#if ANDROID
+	if (__atomic_exchange_n(&rescanGameControllersRequested, 0, __ATOMIC_ACQ_REL)) {
+		rescanGameControllers();
+	}
+#endif
 	SDL_GameControllerUpdate();
 
 	if (mouseEnabled) {

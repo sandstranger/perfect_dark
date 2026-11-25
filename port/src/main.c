@@ -50,16 +50,37 @@ s32 g_FileAutoSelect = -1;
 extern s32 g_StageNum;
 
 #if ANDROID
-char* g_pathToHomeDirectory = nullptr;
-char *g_pathToSDLControllerDB = nullptr;
+// Given by the launcher through JNA, from its own thread, maybe while the game runs: a new string is published whole
+// and read atomically. A replaced one is never freed - the game may still use it (it used to be freed under it).
+static char *g_pathToHomeDirectory = nullptr;
+static char *g_pathToSDLControllerDB = nullptr;
+// In a menu or a cutscene (needToInvokeMouseButtonsEvents): worked out by the game thread every frame, see
+// mainAndroidFrame - the launcher's thread read the menus and g_Vars while the game changed them.
+static int g_androidMouseButtonsEvents = 0;
 
-static void freeChars(char **targetChars)
+static void publishChars(char **target, const char *chars)
 {
-    if (targetChars && *targetChars)
-    {
-        free(*targetChars);
-        *targetChars = nullptr;
-    }
+    char *copy = chars ? strdup(chars) : nullptr; // (strdup(NULL) is undefined)
+    __atomic_exchange_n(target, copy, __ATOMIC_ACQ_REL); // (the old one is left to whoever may still hold it)
+}
+
+static const char *androidHomeDirectoryOrNull(void)
+{
+    const char *path = __atomic_load_n(&g_pathToHomeDirectory, __ATOMIC_ACQUIRE);
+    return (path && *path) ? path : nullptr;
+}
+
+// The game's folder (data, saves) the launcher gave; none: the current one - the game then reports what it cannot find
+// (a missing one was chdir(NULL), strlen(NULL) in fsInit).
+const char *mainAndroidHomeDirectory(void)
+{
+    const char *path = androidHomeDirectoryOrNull();
+    return path ? path : ".";
+}
+
+const char *mainAndroidControllerDBPath(void)
+{
+    return __atomic_load_n(&g_pathToSDLControllerDB, __ATOMIC_ACQUIRE);
 }
 #endif
 
@@ -125,7 +146,15 @@ int main(int argc, const char **argv)
 		crashInit();
 	}
 #else
-    chdir(g_pathToHomeDirectory);
+    // (the launcher may give it only once this thread runs: waits for it up to 5 seconds)
+    for (s32 i = 0; i < 250 && !androidHomeDirectoryOrNull(); ++i) {
+        sysSleep(200000); // (20 ms)
+    }
+    if (!androidHomeDirectoryOrNull()) {
+        sysLogPrintf(LOG_ERROR, "no game folder from the launcher (setPathToHomeDirectory)");
+    } else if (chdir(mainAndroidHomeDirectory()) != 0) {
+        sysLogPrintf(LOG_ERROR, "cannot enter the game folder %s", mainAndroidHomeDirectory());
+    }
 #endif
 	sysInit();
 	fsInit();
@@ -181,8 +210,7 @@ int main(int argc, const char **argv)
 
 	mainProc();
 #if ANDROID
-    freeChars(&g_pathToHomeDirectory);
-    freeChars(&g_pathToSDLControllerDB);
+    // (the launcher's paths are kept: a next start in this process may not give them again)
     DestroySwappy();
 #endif
 	return 0;
@@ -226,34 +254,39 @@ void onNativeResume() {
 __attribute__((used)) __attribute__((visibility("default")))
 void onNativePause() {
 }
+// The game thread, every frame (schedEndFrame): what needToInvokeMouseButtonsEvents answers the launcher's thread.
+void mainAndroidFrame(void)
+{
+    const bool inMenu = g_MenuData.count > 0;
+    const bool inCutScene = g_Vars.in_cutscene > 0;
+    __atomic_store_n(&g_androidMouseButtonsEvents, (inMenu || inCutScene) ? 1 : 0, __ATOMIC_RELAXED);
+}
+
+// The JNA calls come from the launcher's thread. Their booleans are 32-bit ints.
 __attribute__((used)) __attribute__((visibility("default")))
-bool needToInvokeMouseButtonsEvents(){
-    bool inMenu = g_MenuData.count > 0;
-    bool inCutScene = g_Vars.in_cutscene > 0;
-    return inMenu || inCutScene;
+int needToInvokeMouseButtonsEvents(void){
+    return __atomic_load_n(&g_androidMouseButtonsEvents, __ATOMIC_RELAXED);
 }
 
 __attribute__((used)) __attribute__((visibility("default")))
-bool needToShowScreenControls() {
+int needToShowScreenControls(void) {
     return !needToInvokeMouseButtonsEvents();
 }
 
 __attribute__((used)) __attribute__((visibility("default")))
-bool needToReInitGameControllers (){
-    return false;
+int needToReInitGameControllers(void){
+    return 0;
 }
 __attribute__((used)) __attribute__((visibility("default")))
 void setPathToHomeDirectory (const char *pathToHomeDirectory) {
-    freeChars(&g_pathToHomeDirectory);
-    g_pathToHomeDirectory = strdup(pathToHomeDirectory);
+    publishChars(&g_pathToHomeDirectory, pathToHomeDirectory);
 }
 
 __attribute__((used)) __attribute__((visibility("default")))
 void setPathToSDLControllerDB (const char *pathToSDLControllerDB){
-    freeChars(&g_pathToSDLControllerDB);
-    g_pathToSDLControllerDB = strdup(pathToSDLControllerDB);
+    publishChars(&g_pathToSDLControllerDB, pathToSDLControllerDB);
 }
 __attribute__((used)) __attribute__((visibility("default")))
-void setUseGLES2_0State(const bool useGLES2_0) {
+void setUseGLES2_0State(int useGLES2_0) {
 }
 #endif

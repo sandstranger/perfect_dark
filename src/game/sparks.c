@@ -417,6 +417,12 @@ Gfx *sparksRender(Gfx *gdl)
 						diff2 = group->age - type->unk12;
 						frac = (f32)(diff1 - diff2) / diff1;
 
+						// (older than maxage: a negative alpha to a u8 was undefined - 0 on ARM, wrapped to nearly opaque on x86;
+						// kept as ARM showed it)
+						if (frac < 0.0f) {
+							frac = 0.0f;
+						}
+
 						colours[0].a *= frac;
 						colours[1].a *= frac;
 					}

@@ -4405,7 +4405,8 @@ void chrDisfigure(struct chrdata *chr, struct coord *exppos, f32 damageradius)
 
 								if (posnode) {
 									for (i = 0; i < numverts; i++) {
-										rng2SetSeed(rand + vertices[i].x + vertices[i].y + vertices[i].z + (u32)pos.f[0] + (u32)pos.f[1] + (u32)pos.f[2]);
+										// (through s32: a negative coordinate to u32 was undefined - 0 on ARM, wrapped on x86 and the N64)
+										rng2SetSeed(rand + vertices[i].x + vertices[i].y + vertices[i].z + (u32)(s32)pos.f[0] + (u32)(s32)pos.f[1] + (u32)(s32)pos.f[2]);
 
 										if (vertices[i].x > 0) {
 											vertices[i].x -= (s16)(random2() % 20);

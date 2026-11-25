@@ -2924,6 +2924,21 @@ bool mp3decSetSideInfo(struct asistream *stream)
 	return true;
 }
 
+// A float to s32, saturating (and NaN to 0): the decoder's values can be anything for a bad frame - out of the s32
+// range the conversion was undefined (ARM saturated, x86 gave INT_MIN).
+static inline s32 mp3decFloatToS32(f32 value)
+{
+	if (value >= 2147483648.0f) {
+		return 0x7fffffff;
+	}
+
+	if (value >= -2147483648.0f) {
+		return (s32) value;
+	}
+
+	return value == value ? (s32) 0x80000000 : 0;
+}
+
 bool mp3decDecodeFrame(struct asistream *stream)
 {
 	s32 sp954;
@@ -3034,7 +3049,7 @@ bool mp3decDecodeFrame(struct asistream *stream)
 
 		for (j = 0; j < 18; j++) {
 			for (i = 0; i < 32; i++) {
-				sp24 = sp34[i].unk00[j] * sp2c;
+				sp24 = mp3decFloatToS32(sp34[i].unk00[j] * sp2c);
 				*sp934 = sp24;
 				sp934++;
 			}

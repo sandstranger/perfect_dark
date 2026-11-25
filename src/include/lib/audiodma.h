@@ -7,7 +7,7 @@
 struct admastate;
 
 void admaInit(void);
-void *admaNew(struct admastate **state);
+ALDMAproc admaNew(void *state);
 void admaBeginFrame(void);
 void admaReceiveAll(void);
 

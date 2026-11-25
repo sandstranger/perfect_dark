@@ -1017,8 +1017,9 @@ Gfx *gasRender(Gfx *gdl)
 			layer2s = ((s32) (2.0f * ((menuGetSinOscFrac(4.0f) - 0.5f) / 6.0f + sp78 + f16 * 1.5f) * 128.0f * 32.0f) % 2048);
 			layer1s = ((s32) (2.0f * ((menuGetCosOscFrac(4.0f) - 0.5f) / -9.0f + sp78 + f16) * 128.0f * 32.0f) % 2048);
 
-			layer2t = (s16) ((s32) (campos.y * 8.0f) % 2048) + (s16) (2.0f * g_20SecIntervalFrac * 128.0f * 32.0f);
-			layer1t = (s16) ((s32) (campos.y * 8.0f) % 2048) + (s16) (2.0f * g_20SecIntervalFrac * 64.0f * 32.0f);
+			// (through s32: g_20SecIntervalFrac can pass 1 after a long frame, beyond s16 the float conversion was undefined)
+			layer2t = (s16) ((s32) (campos.y * 8.0f) % 2048) + (s16) (s32) (2.0f * g_20SecIntervalFrac * 128.0f * 32.0f);
+			layer1t = (s16) ((s32) (campos.y * 8.0f) % 2048) + (s16) (s32) (2.0f * g_20SecIntervalFrac * 64.0f * 32.0f);
 
 			drawn = true;
 

@@ -2,6 +2,7 @@
 #include <SDL.h>
 #include <unistd.h>
 #include <ctime>
+#include <atomic>
 
 #include "platform.h"
 #include "system.h"
@@ -12,6 +13,7 @@
 #if ANDROID
 #include "AngleShaderCache.h"
 #include "SwappyController.h"
+extern "C" void inputProcessEvent(SDL_Event *event);
 #endif
 
 static SDL_Window* wnd;
@@ -28,28 +30,28 @@ static bool maximized_state;
 static bool is_running = true;
 static void (*on_fullscreen_changed_callback)(bool is_now_fullscreen);
 
-static int target_fps = 120; // above 60 since vsync is enabled by default
+// (atomic: the launcher sets it through JNA, setTargetFPS, from its own thread)
+static std::atomic<int> target_fps{120}; // above 60 since vsync is enabled by default
 static uint64_t previous_time;
 static uint64_t qpc_freq;
 
 #if ANDROID
 typedef void (*forceLandScapeActivityOrientationDelegate)();
-static forceLandScapeActivityOrientationDelegate activityOrientationChangerInstance = nullptr;
+static std::atomic<forceLandScapeActivityOrientationDelegate> activityOrientationChangerInstance{nullptr};
 #endif
 
 #define FRAME_INTERVAL_US_NUMERATOR 1000000
-#define FRAME_INTERVAL_US_DENOMINATOR (target_fps)
 
 #if ANDROID
 extern "C" {
 __attribute__((used)) __attribute__((visibility("default")))
 void registerForceLandscapeActivityOrientationCallback(forceLandScapeActivityOrientationDelegate instance) {
-    activityOrientationChangerInstance = instance;
+    activityOrientationChangerInstance.store(instance, std::memory_order_release);
 }
 
 __attribute__((used)) __attribute__((visibility("default")))
 void setTargetFPS (int targetFPS){
-    target_fps = targetFPS;
+    target_fps.store(targetFPS, std::memory_order_relaxed);
 }
 }
 #endif
@@ -368,9 +370,14 @@ static void gfx_sdl_handle_events(void) {
 
     while (SDL_PollEvent(&event)) {
 #if ANDROID
-        if (event.type == SDL_APP_DIDENTERFOREGROUND && activityOrientationChangerInstance!= nullptr){
-            activityOrientationChangerInstance();
+        if (event.type == SDL_APP_DIDENTERFOREGROUND) {
+            const forceLandScapeActivityOrientationDelegate forceLandscape =
+                activityOrientationChangerInstance.load(std::memory_order_acquire);
+            if (forceLandscape != nullptr) {
+                forceLandscape();
+            }
         }
+        inputProcessEvent(&event); // (the input's event watch, on the game thread: see input.c)
 #endif
         switch (event.type) {
 #ifndef ANDROID
@@ -409,11 +416,11 @@ static uint64_t qpc_to_100ns(uint64_t qpc) {
     return qpc / qpc_freq * 10000000 + qpc % qpc_freq * 10000000 / qpc_freq;
 }
 
-static inline void sync_framerate_with_timer(void) {
+static inline void sync_framerate_with_timer(int fps) {
     uint64_t t;
     t = qpc_to_100ns(SDL_GetPerformanceCounter());
 
-    const int64_t next = previous_time + 10 * FRAME_INTERVAL_US_NUMERATOR / FRAME_INTERVAL_US_DENOMINATOR;
+    const int64_t next = previous_time + 10 * FRAME_INTERVAL_US_NUMERATOR / fps;
     int64_t left = next - t;
     // We want to exit a bit early, so we can busy-wait the rest to never miss the deadline
     left -= 15000UL;
@@ -437,8 +444,10 @@ static inline void sync_framerate_with_timer(void) {
 }
 
 static void gfx_sdl_swap_buffers_begin(void) {
-    if (target_fps) {
-        sync_framerate_with_timer();
+    // (read once: set through JNA in between, a 0 after the test was a division by zero)
+    const int fps = target_fps.load(std::memory_order_relaxed);
+    if (fps > 0) {
+        sync_framerate_with_timer(fps);
     }
 #ifdef ANDROID
     if (SwappySwapBuffers()){

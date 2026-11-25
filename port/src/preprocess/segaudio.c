@@ -69,9 +69,13 @@ struct n64_bankfile {
 };
 
 // only proceeds to convert the next item if it's not already converted
+// (each item 8 byte aligned: packed by their sizes, those after a 6 byte ALKeyMap or a 44 byte ALADPCMloop were
+// misaligned - their 32-bit fields only 2 byte aligned, the pointers' 8 byte alignment missed: a fault on armv7 once
+// the compiler pairs the accesses, ldrd/ldm/vldr. The places the banks are copied to are aligned.)
 #define AL_NEXT_ITEM(field, func) { \
 	struct ptrmarker *marker = ptrFind(srcpos); \
 	if (marker == NULL) { \
+		dstpos = ALIGN8(dstpos); \
 		field = (void *)(uintptr_t)(dstpos); \
 		ptrAdd(srcpos, (uintptr_t)(field)); \
 		dstpos = func(dst, dstpos, src, srcpos); \
@@ -305,6 +309,7 @@ static u32 convertAudioBankFile(u8 *dst, u8 *src)
 	u32 dstpos = sizeof(ALBankFile) + sizeof(uintptr_t) * (bankCount - 1);
 
 	for (int i = 0; i < bankCount; i++) {
+		dstpos = ALIGN8(dstpos);
 		host_bankfile->bankArray[i] = (void *)(uintptr_t)(dstpos);
 		u32 srcpos = PD_BE32(n64_bankfile->bankArray[i]);
 		dstpos = convertAudioBank(dst, dstpos, src, srcpos);

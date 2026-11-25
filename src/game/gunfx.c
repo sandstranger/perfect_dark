@@ -1216,21 +1216,22 @@ Gfx *lasersightRenderDot(Gfx *gdl)
 					vertices[3].s = 0;
 					vertices[3].t = 512;
 
-					vertices[0].x = pos.f[0] + (-f20 * f22) + (f20 * spcc);
-					vertices[0].y = pos.f[1] + (-f20 * f00) + (f20 * spc8);
-					vertices[0].z = pos.f[2] + (-f20 * f24) + (f20 * spc4);
+					// (through s32: a far enough corner is outside the s16 range, the float conversion was undefined)
+					vertices[0].x = (s32)(pos.f[0] + (-f20 * f22) + (f20 * spcc));
+					vertices[0].y = (s32)(pos.f[1] + (-f20 * f00) + (f20 * spc8));
+					vertices[0].z = (s32)(pos.f[2] + (-f20 * f24) + (f20 * spc4));
 
-					vertices[1].x = pos.f[0] + (f20 * f22) + (f20 * spcc);
-					vertices[1].y = pos.f[1] + (f20 * f00) + (f20 * spc8);
-					vertices[1].z = pos.f[2] + (f20 * f24) + (f20 * spc4);
+					vertices[1].x = (s32)(pos.f[0] + (f20 * f22) + (f20 * spcc));
+					vertices[1].y = (s32)(pos.f[1] + (f20 * f00) + (f20 * spc8));
+					vertices[1].z = (s32)(pos.f[2] + (f20 * f24) + (f20 * spc4));
 
-					vertices[2].x = pos.f[0] + (f20 * f22) + (-f20 * spcc);
-					vertices[2].y = pos.f[1] + (f20 * f00) + (-f20 * spc8);
-					vertices[2].z = pos.f[2] + (f20 * f24) + (-f20 * spc4);
+					vertices[2].x = (s32)(pos.f[0] + (f20 * f22) + (-f20 * spcc));
+					vertices[2].y = (s32)(pos.f[1] + (f20 * f00) + (-f20 * spc8));
+					vertices[2].z = (s32)(pos.f[2] + (f20 * f24) + (-f20 * spc4));
 
-					vertices[3].x = pos.f[0] + (-f20 * f22) + (-f20 * spcc);
-					vertices[3].y = pos.f[1] + (-f20 * f00) + (-f20 * spc8);
-					vertices[3].z = pos.f[2] + (-f20 * f24) + (-f20 * spc4);
+					vertices[3].x = (s32)(pos.f[0] + (-f20 * f22) + (-f20 * spcc));
+					vertices[3].y = (s32)(pos.f[1] + (-f20 * f00) + (-f20 * spc8));
+					vertices[3].z = (s32)(pos.f[2] + (-f20 * f24) + (-f20 * spc4));
 
 					gSPVertex(gdl++, osVirtualToPhysical(vertices), 4, 0);
 

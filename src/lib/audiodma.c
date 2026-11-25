@@ -140,7 +140,8 @@ uintptr_t admaExec(uintptr_t offset, s32 len, void *state)
  * will only really do any initialization the first time. After that we just
  * return the address to the DMA routine.
  */
-void *admaNew(struct admastate **state)
+// (an ALDMANew: called through that type, a different one was undefined)
+ALDMAproc admaNew(void *state)
 {
 #if PAL
 	s32 max = ADMA_MAX_ITEMS;
@@ -160,7 +161,7 @@ void *admaNew(struct admastate **state)
 		g_AdmaState.initialised = true;
 	}
 
-	*state = &g_AdmaState;
+	*(struct admastate **)state = &g_AdmaState;
 
 	return &admaExec;
 }

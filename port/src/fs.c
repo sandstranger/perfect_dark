@@ -101,18 +101,17 @@ s32 fsInit(void)
 #ifndef ANDROID
 	sysGetExecutablePath(exeDir, FS_MAXPATH);
 
-	// if this is set, default to exe path for everything
-	const s32 portable = sysArgCheck("--portable");
 	if (portable) {
 		strcpy(homeDir, exeDir);
 	} else {
 		sysGetHomePath(homeDir, FS_MAXPATH);
 	}
 #else
-    extern char* g_pathToHomeDirectory;
-    const size_t pathToHomeDirectorySize = strlen(g_pathToHomeDirectory);
-    strncpy(exeDir, g_pathToHomeDirectory, pathToHomeDirectorySize);
-    strncpy(homeDir, g_pathToHomeDirectory, pathToHomeDirectorySize);
+    // the launcher's folder (strncpy by the path's length overran the buffers with a longer one, unterminated)
+    extern const char *mainAndroidHomeDirectory(void);
+    const char *pathToHomeDirectory = mainAndroidHomeDirectory();
+    snprintf(exeDir, sizeof(exeDir), "%s", pathToHomeDirectory);
+    snprintf(homeDir, sizeof(homeDir), "%s", pathToHomeDirectory);
 #endif
 	// get path to base dir and expand it if needed
 	const char *path = sysArgGetString("--basedir");

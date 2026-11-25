@@ -5031,7 +5031,7 @@ void liftUpdateTiles(struct liftobj *lift, bool stationary)
 				if (rodata == NULL) {
 					union modelrodata *tmp;
 					tmp = modelGetPartRodata(lift->base.model->definition, MODELPART_LIFT_FLOORRECT);
-					bbox = &tmp->bbox;
+					bbox = tmp ? &tmp->bbox : NULL; // (&NULL->bbox was undefined)
 
 					if (bbox == NULL) {
 						bbox = objFindBboxRodata(&lift->base);
@@ -5070,7 +5070,7 @@ void liftUpdateTiles(struct liftobj *lift, bool stationary)
 		} while (!bbox && !rodata);
 
 		if (bbox || rodata) {
-			func0f070ca0(&lift->base, (struct geotilef *)geo, flags, bbox, &rodata->type19);
+			func0f070ca0(&lift->base, (struct geotilef *)geo, flags, bbox, rodata ? &rodata->type19 : NULL);
 			lift->base.geocount++;
 		}
 	} while (bbox || rodata);
