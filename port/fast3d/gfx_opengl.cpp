@@ -40,9 +40,19 @@ struct Framebuffer {
     bool has_depth_buffer;
     uint32_t msaa_level;
     bool invert_y;
+    // EXT/IMG_multisampled_render_to_texture: the color texture is attached multisampled, the samples exist only in tile
+    // memory and are resolved into it as the tiles are written out; the depth renderbuffer is multisampled the same way
+    bool msrtt;
+    GLsizei msrtt_samples;
 
     GLuint fbo, clrbuf, clrbuf_msaa, rbo;
 };
+
+// Multisampled render-to-texture (OpenGL ES, tile based GPUs: Mali, Adreno, PowerVR): MSAA without storing or resolving
+// samples in memory. Not on ANGLE, which keeps the multisampled renderbuffers resolved by blits.
+static PFNGLFRAMEBUFFERTEXTURE2DMULTISAMPLEEXTPROC gl_msrtt_framebuffer_texture;
+static PFNGLRENDERBUFFERSTORAGEMULTISAMPLEEXTPROC gl_msrtt_renderbuffer_storage;
+static GLint gl_msrtt_max_samples;
 
 static std::map<pair<uint64_t, uint32_t>, struct ShaderProgram> shader_program_pool;
 static GLuint opengl_vbo;
@@ -264,7 +274,8 @@ static struct ShaderProgram* gfx_opengl_create_and_load_new_shader(uint64_t shad
     vs_len += sprintf(vs_buf + vs_len, "#version %s\n", gl_glsl_version_str);
 
     if (gl_es) {
-        append_line(vs_buf, &vs_len, "precision mediump float;");
+        // positions: fp16 would make distant geometry wobble on Mali
+        append_line(vs_buf, &vs_len, "precision highp float;");
     }
 
     if (gl_glsl_version >= 130) {
@@ -343,7 +354,9 @@ static struct ShaderProgram* gfx_opengl_create_and_load_new_shader(uint64_t shad
     fs_len += sprintf(fs_buf + fs_len, "#version %s\n", gl_glsl_version_str);
 
     if (gl_es) {
-        append_line(fs_buf, &fs_len, "precision mediump float;");
+        // GLSL ES 3.20 always has highp here. Texture coordinates of framebuffer-sized textures need more than fp16's 11 bits,
+        // and the dither noise (sin(x) * 143758.5) overflows fp16 (65504); the colors keep their explicit lowp.
+        append_line(fs_buf, &fs_len, "precision highp float;");
     }
 
     if (gl_glsl_version >= 130) {
@@ -915,6 +928,30 @@ static void gfx_opengl_init_extensions(void) {
     // wrapping are extensions
     gl_depth_clamp = GLAD_GL_EXT_depth_clamp;
     gl_mirror_clamp_to_edge = GLAD_GL_EXT_texture_mirror_clamp_to_edge;
+
+    gl_msrtt_framebuffer_texture = NULL;
+    gl_msrtt_renderbuffer_storage = NULL;
+    gl_msrtt_max_samples = 0;
+    if (GLAD_GL_EXT_multisampled_render_to_texture && glad_glFramebufferTexture2DMultisampleEXT &&
+        glad_glRenderbufferStorageMultisampleEXT) {
+        gl_msrtt_framebuffer_texture = glad_glFramebufferTexture2DMultisampleEXT;
+        gl_msrtt_renderbuffer_storage = glad_glRenderbufferStorageMultisampleEXT;
+        glGetIntegerv(GL_MAX_SAMPLES_EXT, &gl_msrtt_max_samples);
+    } else if (GLAD_GL_IMG_multisampled_render_to_texture && glad_glFramebufferTexture2DMultisampleIMG &&
+               glad_glRenderbufferStorageMultisampleIMG) {
+        // the same signatures and enums as the EXT version
+        gl_msrtt_framebuffer_texture = (PFNGLFRAMEBUFFERTEXTURE2DMULTISAMPLEEXTPROC)glad_glFramebufferTexture2DMultisampleIMG;
+        gl_msrtt_renderbuffer_storage = (PFNGLRENDERBUFFERSTORAGEMULTISAMPLEEXTPROC)glad_glRenderbufferStorageMultisampleIMG;
+        glGetIntegerv(GL_MAX_SAMPLES_IMG, &gl_msrtt_max_samples);
+    }
+    if (gl_msrtt_max_samples < 2) {
+        gl_msrtt_framebuffer_texture = NULL;
+        gl_msrtt_renderbuffer_storage = NULL;
+        gl_msrtt_max_samples = 0;
+    }
+    sysLogPrintf(LOG_NOTE, "GL: MSAA: %s",
+        gl_msrtt_framebuffer_texture ? "multisampled render-to-texture (samples in tile memory only)" :
+                                       "multisampled renderbuffers resolved by blits");
 }
 
 static void gfx_opengl_init(void) {
@@ -1064,8 +1101,17 @@ static void gfx_opengl_update_framebuffer_parameters(int fb_id, uint32_t width, 
         glBindFramebuffer(GL_FRAMEBUFFER, fb.fbo);
 
         if (fb_id != 0) {
+            const bool msrtt = (msaa_level > 1) && (gl_msrtt_framebuffer_texture != NULL);
+            const GLsizei msrtt_samples = msrtt ? (GLsizei)min(msaa_level, (uint32_t)gl_msrtt_max_samples) : 0;
+
             if (fb.width != width || fb.height != height || fb.msaa_level != msaa_level) {
-                if (msaa_level <= 1) {
+                if (msrtt) {
+                    // the color texture itself, attached multisampled: nothing to resolve afterwards
+                    glBindTexture(GL_TEXTURE_2D, fb.clrbuf);
+                    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, width, height, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
+                    glBindTexture(GL_TEXTURE_2D, 0);
+                    gl_msrtt_framebuffer_texture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fb.clrbuf, 0, msrtt_samples);
+                } else if (msaa_level <= 1) {
                     glBindTexture(GL_TEXTURE_2D, fb.clrbuf);
                     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, width, height, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
                     glBindTexture(GL_TEXTURE_2D, 0);
@@ -1081,7 +1127,10 @@ static void gfx_opengl_update_framebuffer_parameters(int fb_id, uint32_t width, 
             if (has_depth_buffer &&
                 (fb.width != width || fb.height != height || fb.msaa_level != msaa_level || !fb.has_depth_buffer)) {
                 glBindRenderbuffer(GL_RENDERBUFFER, fb.rbo);
-                if (msaa_level <= 1) {
+                if (msrtt) {
+                    // tile memory only, like the color samples
+                    gl_msrtt_renderbuffer_storage(GL_RENDERBUFFER, msrtt_samples, GL_DEPTH24_STENCIL8, width, height);
+                } else if (msaa_level <= 1) {
                     glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, width, height);
                 } else {
                     glRenderbufferStorageMultisample(GL_RENDERBUFFER, msaa_level, GL_DEPTH24_STENCIL8, width, height);
@@ -1094,6 +1143,9 @@ static void gfx_opengl_update_framebuffer_parameters(int fb_id, uint32_t width, 
             } else if (fb.has_depth_buffer && !has_depth_buffer) {
                 glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
             }
+
+            fb.msrtt = msrtt;
+            fb.msrtt_samples = msrtt_samples;
         }
     } else {
         has_depth_buffer = false;
@@ -1147,6 +1199,22 @@ void gfx_opengl_resolve_msaa_color_buffer(int fb_id_target, int fb_id_source) {
 
     Framebuffer& fb_dst = framebuffers[fb_id_target];
     Framebuffer& fb_src = framebuffers[fb_id_source];
+
+    if (fb_src.msrtt && fb_id_target != 0 && fb_id_target != fb_id_source && !fb_dst.msrtt && fb_dst.msaa_level <= 1 &&
+        fb_dst.width == fb_src.width && fb_dst.height == fb_src.height) {
+        // Multisampled render-to-texture: the source texture already holds the resolved image. The two framebuffers trade
+        // color textures (the same size and format) instead of copying it: the target now has this frame, the source draws
+        // the next one into the other texture.
+        std::swap(fb_src.clrbuf, fb_dst.clrbuf);
+        glBindFramebuffer(GL_FRAMEBUFFER, fb_src.fbo);
+        gl_msrtt_framebuffer_texture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fb_src.clrbuf, 0, fb_src.msrtt_samples);
+        glBindFramebuffer(GL_FRAMEBUFFER, fb_dst.fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fb_dst.clrbuf, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffers[current_framebuffer].fbo);
+        return;
+    }
+
+    // (from a multisampled render-to-texture source the blit reads its resolved texture)
     glDisable(GL_SCISSOR_TEST);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fb_dst.fbo);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, fb_src.fbo);
@@ -1199,7 +1267,7 @@ void gfx_opengl_copy_framebuffer(int fb_dst, int fb_src, int left, int top, bool
 
     // OpenGL ES 3.2: an unscaled, unflipped copy between two single-sampled framebuffer textures (both RGB8) is a texture
     // to texture copy, without binding the framebuffers or a render pass for a blit
-    if (!flip_y && fb_src != 0 && fb_dst != 0 && left >= 0 && top >= 0 && src.msaa_level <= 1 && dst.msaa_level <= 1 &&
+    if (!flip_y && fb_src != 0 && fb_dst != 0 && left >= 0 && top >= 0 && (src.msaa_level <= 1 || src.msrtt) && dst.msaa_level <= 1 &&
         src.clrbuf && dst.clrbuf && srcX1 <= (int)src.width && srcY1 <= (int)src.height) {
         glCopyImageSubData(src.clrbuf, GL_TEXTURE_2D, 0, srcX0, srcY0, 0, dst.clrbuf, GL_TEXTURE_2D, 0, 0, 0, 0,
                            dst.width, dst.height, 1);
