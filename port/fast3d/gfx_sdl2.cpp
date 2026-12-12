@@ -135,10 +135,13 @@ static void gfx_sdl_init(const struct GfxWindowInitSettings *set) {
 
 #ifndef ANDROID
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
-#else
-    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 16);
-#endif
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
+#else
+    // 24-bit depth (16 bits made distant geometry fight), no stencil (fast3d never uses one): the window's depth only lives in
+    // the tiles, cleared at the start of the pass and invalidated at its end (gfx_run), so it costs no memory bandwidth
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
+#endif
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     if (sysArgCheck("--debug-gl")) {
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_DEBUG_FLAG);

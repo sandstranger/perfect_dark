@@ -56,6 +56,9 @@ struct GfxRenderingAPI {
     void (*set_mipmap_filter)(enum MipmapFilteringMode mode);
 	void (*set_anisotropy_level)(int);
 	int (*get_max_anisotropy_level)(void);
+    // Tile based GPUs: the bound framebuffer's depth is not needed any more (its pass is over), so it is never written
+    // out to memory
+    void (*invalidate_depth)(void);
 };
 
 #endif

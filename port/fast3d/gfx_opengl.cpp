@@ -78,6 +78,11 @@ static bool gl_core_profile = false;
 static bool gl_depth_clamp = false;          // EXT_depth_clamp
 static bool gl_mirror_clamp_to_edge = false; // EXT_texture_mirror_clamp_to_edge
 static uint32_t gl_enabled_attribs = 0;      // the vertex attribute arrays enabled in opengl_vao, one bit per location
+// Tile based GPUs: whether anything may have written depth since the bound framebuffer's depth was last cleared. A depth clear
+// with nothing written since (the game clears it after drawing the sky, the pass already started with it cleared) is
+// skipped: in the middle of a pass it is not a free tile clear but drawn over the whole screen.
+static bool current_depth_test;
+static bool depth_dirty = true;
 
 static int gfx_opengl_get_max_texture_size() {
     GLint max_texture_size;
@@ -776,6 +781,7 @@ static void gfx_opengl_set_sampler_parameters(int tile, bool linear_filter, uint
 }
 
 static void gfx_opengl_set_depth_mode(bool depth_test, bool depth_update, bool depth_compare, bool depth_source_prim, uint16_t zmode) {
+    current_depth_test = depth_test;
     if (depth_test) {
         glEnable(GL_DEPTH_TEST);
         glDepthMask(depth_update ? GL_TRUE : GL_FALSE);
@@ -845,6 +851,9 @@ static void gfx_opengl_draw_triangles(float buf_vbo[], size_t buf_vbo_len, size_
     // printf("flushing %d tris\n", buf_vbo_num_tris);
     glBufferData(GL_ARRAY_BUFFER, sizeof(float) * buf_vbo_len, buf_vbo, GL_STREAM_DRAW);
     glDrawArrays(GL_TRIANGLES, 0, 3 * buf_vbo_num_tris);
+    if (current_depth_test && current_depth_mask) {
+        depth_dirty = true;
+    }
 }
 
 typedef void (APIENTRY *DEBUGPROC)(GLenum source,
@@ -1078,7 +1087,8 @@ static int gfx_opengl_create_framebuffer() {
     GLuint rbo;
     glGenRenderbuffers(1, &rbo);
     glBindRenderbuffer(GL_RENDERBUFFER, rbo);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, 1, 1);
+    // depth only: fast3d never uses stencil, so the tiles hold none
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, 1, 1);
     glBindRenderbuffer(GL_RENDERBUFFER, 0);
     framebuffers[i].rbo = rbo;
 
@@ -1129,19 +1139,19 @@ static void gfx_opengl_update_framebuffer_parameters(int fb_id, uint32_t width, 
                 glBindRenderbuffer(GL_RENDERBUFFER, fb.rbo);
                 if (msrtt) {
                     // tile memory only, like the color samples
-                    gl_msrtt_renderbuffer_storage(GL_RENDERBUFFER, msrtt_samples, GL_DEPTH24_STENCIL8, width, height);
+                    gl_msrtt_renderbuffer_storage(GL_RENDERBUFFER, msrtt_samples, GL_DEPTH_COMPONENT24, width, height);
                 } else if (msaa_level <= 1) {
-                    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, width, height);
+                    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, width, height);
                 } else {
-                    glRenderbufferStorageMultisample(GL_RENDERBUFFER, msaa_level, GL_DEPTH24_STENCIL8, width, height);
+                    glRenderbufferStorageMultisample(GL_RENDERBUFFER, msaa_level, GL_DEPTH_COMPONENT24, width, height);
                 }
                 glBindRenderbuffer(GL_RENDERBUFFER, 0);
             }
 
             if (!fb.has_depth_buffer && has_depth_buffer) {
-                glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, fb.rbo);
+                glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, fb.rbo);
             } else if (fb.has_depth_buffer && !has_depth_buffer) {
-                glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
+                glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
             }
 
             fb.msrtt = msrtt;
@@ -1165,6 +1175,9 @@ bool gfx_opengl_start_draw_to_framebuffer(int fb_id, float noise_scale) {
             current_noise_scale = 1.0f / noise_scale;
         }
         glBindFramebuffer(GL_FRAMEBUFFER, fb.fbo);
+        if (fb_id != (int)current_framebuffer) {
+            depth_dirty = true; // what it holds is not known until it is cleared
+        }
         current_framebuffer = fb_id;
         return true;
     } else {
@@ -1173,6 +1186,16 @@ bool gfx_opengl_start_draw_to_framebuffer(int fb_id, float noise_scale) {
 }
 
 void gfx_opengl_clear_framebuffer(bool clear_color, bool clear_depth) {
+    if (clear_depth && !depth_dirty) {
+        clear_depth = false; // already cleared, nothing drawn into it since
+    }
+    if (!clear_color && !clear_depth) {
+        return;
+    }
+    if (clear_depth) {
+        depth_dirty = false;
+    }
+
     glDisable(GL_SCISSOR_TEST);
     
     GLbitfield mask = 0;
@@ -1181,8 +1204,9 @@ void gfx_opengl_clear_framebuffer(bool clear_color, bool clear_depth) {
         mask |= GL_COLOR_BUFFER_BIT;
     }
     if (clear_depth) {
+        // with the stencil too, should the window have one: a depth clear alone would make the GPU load it
         glDepthMask(GL_TRUE);
-        mask |= GL_DEPTH_BUFFER_BIT;
+        mask |= GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT;
     }
     glClear(mask);
     if (clear_depth) {
@@ -1220,7 +1244,7 @@ void gfx_opengl_resolve_msaa_color_buffer(int fb_id_target, int fb_id_source) {
     glBindFramebuffer(GL_READ_FRAMEBUFFER, fb_src.fbo);
     glBlitFramebuffer(0, 0, fb_src.width, fb_src.height, 0, 0, fb_dst.width, fb_dst.height, GL_COLOR_BUFFER_BIT,
                       GL_NEAREST);
-    glBindFramebuffer(GL_FRAMEBUFFER, current_framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffers[current_framebuffer].fbo);
     glEnable(GL_SCISSOR_TEST);
 }
 
@@ -1325,6 +1349,21 @@ static void gfx_opengl_set_anisotropy_level(int level) {
 	current_anisotropy_level = level;
 }
 
+// Tile based GPUs: the depth of the bound framebuffer is done with (the pass is over), so the tiles' depth is not written
+// out to memory at the end of the pass. Its color is kept.
+static void gfx_opengl_invalidate_depth(void) {
+    depth_dirty = true; // undefined from now on: a depth clear must not be skipped
+    const Framebuffer* fb = (current_framebuffer < framebuffers.size()) ? &framebuffers[current_framebuffer] : NULL;
+    if (fb == NULL || fb->fbo == 0) {
+        // the window
+        static const GLenum attachments[] = { GL_DEPTH, GL_STENCIL };
+        glInvalidateFramebuffer(GL_FRAMEBUFFER, 2, attachments);
+    } else if (fb->has_depth_buffer) {
+        static const GLenum attachments[] = { GL_DEPTH_ATTACHMENT };
+        glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, attachments);
+    }
+}
+
 struct GfxRenderingAPI gfx_opengl_api = {
     gfx_opengl_get_name,
     gfx_opengl_get_max_texture_size,
@@ -1363,5 +1402,6 @@ struct GfxRenderingAPI gfx_opengl_api = {
     gfx_opengl_get_texture_filter,
     gfx_opengl_set_mipmap_filter,
     gfx_opengl_set_anisotropy_level,
-    gfx_opengl_get_max_anisotropy_level
+    gfx_opengl_get_max_anisotropy_level,
+    gfx_opengl_invalidate_depth
 };

@@ -242,6 +242,7 @@ struct FBInfo {
 
 static bool fbActive = 0;
 static std::map<int, FBInfo>::iterator active_fb;
+static bool render_target_active = false; // drawing to a render target (G_SETFB_EXT), not to the game's own framebuffer
 static std::map<int, FBInfo> framebuffers;
 
 static constexpr float clampf(const float x, const float min, const float max) {
@@ -2686,15 +2687,21 @@ extern "C" void gfx_run(Gfx* commands) {
                                             gfx_current_window_dimensions.height, 1, false, true, true,
                                             !game_renders_to_framebuffer);
     gfx_rapi->start_frame();
+    render_target_active = false; // (a frame never continues in the last one's render target)
     gfx_rapi->start_draw_to_framebuffer(game_renders_to_framebuffer ? game_framebuffer : 0,
                                         (float)gfx_current_dimensions.height / SCREEN_HEIGHT);
-    gfx_rapi->clear_framebuffer(true, false);
+    // Tile based GPUs: the pass starts with every attachment cleared, so nothing of the last frame is loaded into the
+    // tiles (the depth was loaded until the game's own depth clear came, after the first draws)
+    gfx_rapi->clear_framebuffer(true, true);
     rdp.viewport_or_scissor_changed = true;
     rendering_state.viewport = {};
     rendering_state.scissor = {};
     gfx_run_dl(commands);
     gfx_flush();
     gfxFramebuffer = 0;
+
+    // the game's pass is over: its depth is not written out to memory
+    gfx_rapi->invalidate_depth();
 
     if (game_renders_to_framebuffer) {
         gfx_rapi->start_draw_to_framebuffer(0, 1);
@@ -2713,6 +2720,9 @@ extern "C" void gfx_run(Gfx* commands) {
         } else {
             gfxFramebuffer = (uintptr_t)gfx_rapi->get_framebuffer_texture_id(game_framebuffer);
         }
+
+        // the window's pass (a copy of the game's image) uses no depth
+        gfx_rapi->invalidate_depth();
     }
 
     gfx_rapi->end_frame();
@@ -2781,6 +2791,12 @@ extern "C" void gfx_resize_framebuffer(int fb, uint32_t width, uint32_t height, 
 }
 
 extern "C" void gfx_set_framebuffer(int fb, float noise_scale) {
+    if (render_target_active) {
+        // from one render target straight to another: the first one's pass is over (see gfx_reset_framebuffer); the game's
+        // own pass keeps its depth, it goes on after the render targets
+        gfx_rapi->invalidate_depth();
+    }
+    render_target_active = true;
     gfx_rapi->start_draw_to_framebuffer(fb, noise_scale);
     gfx_rapi->clear_framebuffer(true, true);
     active_fb = framebuffers.find(fb);
@@ -2807,6 +2823,15 @@ extern "C" void gfx_copy_framebuffer(int fb_dst, int fb_src, int left, int top, 
 }
 
 extern "C" void gfx_reset_framebuffer(void) {
-    gfx_rapi->start_draw_to_framebuffer(0, (float)gfx_current_dimensions.height / SCREEN_HEIGHT);
+    if (render_target_active) {
+        // the render target's pass is over: gfx_set_framebuffer clears its depth when it is drawn to again
+        gfx_flush();
+        gfx_rapi->invalidate_depth();
+        render_target_active = false;
+    }
+    // back to where the game draws: its own framebuffer with MSAA, else the window (it went to the window always, so
+    // with MSAA the rest of the frame was drawn there and then covered by the game framebuffer's image)
+    gfx_rapi->start_draw_to_framebuffer(game_renders_to_framebuffer ? game_framebuffer : 0,
+                                        (float)gfx_current_dimensions.height / SCREEN_HEIGHT);
     active_fb = framebuffers.end();
 }
