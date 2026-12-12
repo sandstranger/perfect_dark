@@ -61,9 +61,13 @@ static bool current_textures_linear_filter[2] = {false, false};
 
 static int gl_glsl_version = 130;
 static char gl_glsl_version_str[16] = "130";
-static GLenum gl_mirror_clamp = GL_MIRROR_CLAMP_TO_EDGE;
+static GLenum gl_mirror_clamp = GL_MIRROR_CLAMP_TO_EDGE_EXT;
 static bool gl_es = false;
 static bool gl_core_profile = false;
+// OpenGL ES 3.2 (Android, the GLES 3.2 glad): depth clamping and mirror-clamp wrapping are extensions there
+static bool gl_depth_clamp = false;          // EXT_depth_clamp
+static bool gl_mirror_clamp_to_edge = false; // EXT_texture_mirror_clamp_to_edge
+static uint32_t gl_enabled_attribs = 0;      // the vertex attribute arrays enabled in opengl_vao, one bit per location
 
 static int gfx_opengl_get_max_texture_size() {
     GLint max_texture_size;
@@ -82,15 +86,30 @@ static struct GfxClipParameters gfx_opengl_get_clip_parameters(void) {
 static void gfx_opengl_vertex_array_set_attribs(struct ShaderProgram* prg) {
     size_t num_floats = prg->num_floats;
     size_t pos = 0;
+    uint32_t enabled = 0;
 
     for (int i = 0; i < prg->num_attribs; i++) {
         if (prg->attrib_locations[i] >= 0) {
-            glEnableVertexAttribArray(prg->attrib_locations[i]);
+            enabled |= 1u << prg->attrib_locations[i];
             glVertexAttribPointer(prg->attrib_locations[i], prg->attrib_sizes[i], GL_FLOAT, GL_FALSE,
                                 num_floats * sizeof(float), (void*)(pos * sizeof(float)));
         }
         pos += prg->attrib_sizes[i];
     }
+
+    // Only the arrays the last program did not have are enabled, only those it had and this one has not are disabled
+    // (the programs share most locations): a program switch no longer disables and enables every array again
+    const uint32_t changed = enabled ^ gl_enabled_attribs;
+    for (GLuint loc = 0; loc < 32; loc++) {
+        if (changed & (1u << loc)) {
+            if (enabled & (1u << loc)) {
+                glEnableVertexAttribArray(loc);
+            } else {
+                glDisableVertexAttribArray(loc);
+            }
+        }
+    }
+    gl_enabled_attribs = enabled;
 }
 
 static void gfx_opengl_set_uniforms(struct ShaderProgram* prg) {
@@ -109,13 +128,8 @@ static void gfx_opengl_set_uniforms(struct ShaderProgram* prg) {
 }
 
 static void gfx_opengl_unload_shader(struct ShaderProgram* old_prg) {
-    if (old_prg != NULL) {
-        for (int i = 0; i < old_prg->num_attribs; i++) {
-            if (old_prg->attrib_locations[i] >= 0) {
-                glDisableVertexAttribArray(old_prg->attrib_locations[i]);
-            }
-        }
-    }
+    // The arrays stay enabled: the next program's gfx_opengl_vertex_array_set_attribs switches only the ones that differ
+    (void)old_prg;
 }
 
 static void gfx_opengl_load_shader(struct ShaderProgram* new_prg) {
@@ -318,7 +332,7 @@ static struct ShaderProgram* gfx_opengl_create_and_load_new_shader(uint64_t shad
     }
 
     append_line(vs_buf, &vs_len, "    gl_Position = aVtxPos;");
-    if (!GLAD_GL_ARB_depth_clamp) {
+    if (!gl_depth_clamp) {
         // HACK: workaround for no GL_DEPTH_CLAMP
         append_line(vs_buf, &vs_len, "    gl_Position.z *= 0.3f;");
     }
@@ -740,8 +754,8 @@ static void gfx_opengl_set_sampler_parameters(int tile, bool linear_filter, uint
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min_filter);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, max_filter);
 
-    if (mipmaps) {
-        glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY, current_anisotropy_level);
+    if (mipmaps && GLAD_GL_EXT_texture_filter_anisotropic) {
+        glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, current_anisotropy_level);
     }
 
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, gfx_cm_to_opengl(cms));
@@ -790,11 +804,7 @@ static void gfx_opengl_set_depth_mode(bool depth_test, bool depth_update, bool d
 }
 
 static void gfx_opengl_set_depth_range(float znear, float zfar) {
-    if (glDepthRangef) {
-        glDepthRangef(znear, zfar);
-    } else {
-        glDepthRange(znear, zfar);
-    }
+    glDepthRangef(znear, zfar);
 }
 
 static void gfx_opengl_set_viewport(int x, int y, int width, int height) {
@@ -855,41 +865,13 @@ static void gfx_opengl_enable_debug(void) {
 }
 
 static bool gfx_opengl_supports_framebuffers(void) {
-    if (GLVersion.major > 2) {
-        // GL3.0+ supports everything we need, but we'll still check it for sanity
-        return (glad_glFramebufferRenderbuffer && glad_glBlitFramebuffer && glad_glRenderbufferStorageMultisample);
-    }
-    if (GLAD_GL_ARB_framebuffer_object) {
-        // some implementations might be missing these
-        return (glad_glBlitFramebuffer && glad_glRenderbufferStorageMultisample);
-    }
-    if (GLAD_GL_EXT_framebuffer_object && GLAD_GL_EXT_framebuffer_blit && GLAD_GL_EXT_framebuffer_multisample) {
-        // sanity check
-        return (glad_glFramebufferRenderbuffer && glad_glBlitFramebuffer && glad_glRenderbufferStorageMultisample);
-    }
-    // nothing
-    return false;
+    // OpenGL ES 3.2 core, but we'll still check it for sanity
+    return (glad_glFramebufferRenderbuffer && glad_glBlitFramebuffer && glad_glRenderbufferStorageMultisample);
 }
 
 static bool gfx_opengl_supports_shaders(void) {
-    if (GLVersion.major > 2) {
-        // should support GLSL130+
-        return true;
-    }
-
-    // check supported GLSL version
-    const char *ver = (const char *)glGetString(GL_SHADING_LANGUAGE_VERSION);
-    if (ver) {
-        int maj = 0, min = 0;
-        sscanf(ver, "%d.%d", &maj, &min);
-        if (maj > 1 || (maj == 1 && min > 20)) {
-            // above 120, should be fine
-            return true;
-        }
-    }
-
-    // check for extension that adds textureSize
-    return GLAD_GL_EXT_gpu_shader4;
+    // GLSL ES 3.20 (textureSize and the rest the generated shaders use)
+    return true;
 }
 
 static void gfx_opengl_log_info(void) {
@@ -902,8 +884,8 @@ static void gfx_opengl_log_info(void) {
     sysLogPrintf(LOG_NOTE, "GL: renderer: %s", renderer ? renderer : "unknown");
     sysLogPrintf(LOG_NOTE, "GL: GLSL version: %s", glsl_version ? glsl_version : "unknown");
     sysLogPrintf(LOG_NOTE, "GL: ARB_framebuffer_object: %s", gfx_opengl_supports_framebuffers() ? "yes" : "no");
-    sysLogPrintf(LOG_NOTE, "GL: ARB_depth_clamp: %s", GLAD_GL_ARB_depth_clamp ? "yes" : "no");
-    sysLogPrintf(LOG_NOTE, "GL: ARB_texture_mirror_clamp_to_edge: %s", GLAD_GL_ARB_texture_mirror_clamp_to_edge ? "yes" : "no");
+    sysLogPrintf(LOG_NOTE, "GL: EXT_depth_clamp: %s", gl_depth_clamp ? "yes" : "no");
+    sysLogPrintf(LOG_NOTE, "GL: EXT_texture_mirror_clamp_to_edge: %s", gl_mirror_clamp_to_edge ? "yes" : "no");
 }
 
 static void *gl_load_proc(const char *name) {
@@ -929,41 +911,15 @@ static void *gl_load_proc(const char *name) {
 }
 
 static void gfx_opengl_init_extensions(void) {
-    // patch up some extension values and pointers
-    if (!GLAD_GL_ARB_depth_clamp) {
-        if (GLAD_GL_EXT_depth_clamp || GLAD_GL_NV_depth_clamp) {
-            GLAD_GL_ARB_depth_clamp = 1;
-        } else if (!gl_es && GLVersion.major >= 3) {
-            // GL3.2+ should have depth_clamp as part of the spec, but some devices don't report it for some reason
-            GLAD_GL_ARB_depth_clamp = (GLVersion.major > 3 || (GLVersion.major == 3 && GLVersion.minor >= 2));
-        }
-    }
-
-    if (!GLAD_GL_ARB_texture_mirror_clamp_to_edge) {
-        GLAD_GL_ARB_texture_mirror_clamp_to_edge = GLAD_GL_EXT_texture_mirror_clamp_to_edge;
-    }
-
-    if (GLVersion.major < 3 && !GLAD_GL_ARB_framebuffer_object) {
-        if (GLAD_GL_EXT_framebuffer_object && GLAD_GL_EXT_framebuffer_blit && GLAD_GL_EXT_framebuffer_multisample) {
-            // because of the way glad works we'll have to copy the pointers over
-            glad_glGenFramebuffers = glad_glGenFramebuffersEXT;
-            glad_glGenRenderbuffers = glad_glGenRenderbuffersEXT;
-            glad_glDeleteFramebuffers = glad_glDeleteFramebuffersEXT;
-            glad_glDeleteRenderbuffers = glad_glDeleteRenderbuffersEXT;
-            glad_glBindFramebuffer = glad_glBindFramebufferEXT;
-            glad_glBindRenderbuffer = glad_glBindRenderbufferEXT;
-            glad_glFramebufferRenderbuffer = glad_glFramebufferRenderbufferEXT;
-            glad_glFramebufferTexture2D = glad_glFramebufferTexture2DEXT;
-            glad_glRenderbufferStorage = glad_glRenderbufferStorageEXT;
-            glad_glRenderbufferStorageMultisample = glad_glRenderbufferStorageMultisampleEXT;
-            glad_glBlitFramebuffer = glad_glBlitFramebufferEXT;
-        }
-    }
+    // OpenGL ES 3.2: framebuffers, blits and multisampled renderbuffers are core; depth clamping and mirror-clamp
+    // wrapping are extensions
+    gl_depth_clamp = GLAD_GL_EXT_depth_clamp;
+    gl_mirror_clamp_to_edge = GLAD_GL_EXT_texture_mirror_clamp_to_edge;
 }
 
 static void gfx_opengl_init(void) {
-    if (!gladLoadGLLoader(gl_load_proc) || glGetString == NULL || glEnable == NULL) {
-        sysFatalError("Could not load OpenGL.\nReported SDL error: %s", SDL_GetError());
+    if (!gladLoadGLES2Loader((GLADloadproc)gl_load_proc) || glGetString == NULL || glEnable == NULL) {
+        sysFatalError("Could not load OpenGL ES.\nReported SDL error: %s", SDL_GetError());
     }
 
     // check if we're using ES or core, which have more limited feature sets
@@ -980,9 +936,9 @@ static void gfx_opengl_init(void) {
         gfx_opengl_log_info();
     }
 
-    if (GLVersion.major < 2 || (GLVersion.major == 2 && GLVersion.minor < 1)) {
+    if (GLVersion.major * 10 + GLVersion.minor < 32) {
         const char *ver = (const char *)glGetString(GL_VERSION);
-        sysFatalError("Could not load OpenGL 2.1.\nReported version: %d.%d (%s)",
+        sysFatalError("Could not load OpenGL ES 3.2.\nReported version: %d.%d (%s)",
             GLVersion.major, GLVersion.minor, ver ? ver : "unknown");
     }
 
@@ -998,15 +954,15 @@ static void gfx_opengl_init(void) {
         gfx_framebuffers_enabled = false;
     }
 
-    if ((GLVersion.major < 4 || GLVersion.minor < 4) && !GLAD_GL_ARB_texture_mirror_clamp_to_edge) {
+    if (!gl_mirror_clamp_to_edge) {
         // GL_MIRROR_CLAMP_TO_EDGE unsupported
         gl_mirror_clamp = GL_MIRRORED_REPEAT;
     }
 
     // determine GLSL version
     if (gl_es) {
-        // ES has its own numbering scheme, but it should support 300 even on 3.1 and 3.2
-        gl_glsl_version = 300;
+        // ES has its own numbering scheme: GLSL ES 3.20 on the OpenGL ES 3.2 context
+        gl_glsl_version = 320;
         snprintf(gl_glsl_version_str, sizeof(gl_glsl_version_str), "%d es", gl_glsl_version);
     } else if (!gl_core_profile) {
         // in compat profile we can just request the lowest possible
@@ -1036,8 +992,8 @@ static void gfx_opengl_init(void) {
         glBindVertexArray(opengl_vao);
     }
 
-    if (GLAD_GL_ARB_depth_clamp) {
-        glEnable(GL_DEPTH_CLAMP);
+    if (gl_depth_clamp) {
+        glEnable(GL_DEPTH_CLAMP_EXT);
     }
     glDepthFunc(GL_LEQUAL);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -1241,6 +1197,15 @@ void gfx_opengl_copy_framebuffer(int fb_dst, int fb_src, int left, int top, bool
         srcY1 = src.height;
     }
 
+    // OpenGL ES 3.2: an unscaled, unflipped copy between two single-sampled framebuffer textures (both RGB8) is a texture
+    // to texture copy, without binding the framebuffers or a render pass for a blit
+    if (!flip_y && fb_src != 0 && fb_dst != 0 && left >= 0 && top >= 0 && src.msaa_level <= 1 && dst.msaa_level <= 1 &&
+        src.clrbuf && dst.clrbuf && srcX1 <= (int)src.width && srcY1 <= (int)src.height) {
+        glCopyImageSubData(src.clrbuf, GL_TEXTURE_2D, 0, srcX0, srcY0, 0, dst.clrbuf, GL_TEXTURE_2D, 0, 0, 0, 0,
+                           dst.width, dst.height, 1);
+        return;
+    }
+
     glDisable(GL_SCISSOR_TEST);
 
     glBindFramebuffer(GL_READ_FRAMEBUFFER, src.fbo);
@@ -1281,7 +1246,10 @@ void gfx_opengl_set_mipmap_filter(MipmapFilteringMode mode) {
 
 static int gfx_opengl_get_max_anisotropy_level() {
 	GLfloat max_aniso_level;
-	glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY, &max_aniso_level);
+	if (!GLAD_GL_EXT_texture_filter_anisotropic) {
+		return 1;
+	}
+	glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &max_aniso_level);
 	return (int)max_aniso_level;
 }
 

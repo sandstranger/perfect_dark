@@ -249,9 +249,10 @@ static void gfx_sdl_init(const struct GfxWindowInitSettings *set) {
     }
 
 #else
+        // OpenGL ES 3.2: GLSL ES 3.20, texture copies (gfx_opengl.cpp checks the version it gets)
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION,  3);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
         wnd = SDL_CreateWindow(set->title, 0, 0, 0, 0, flags);
 
         if (!wnd) {
@@ -268,7 +269,7 @@ static void gfx_sdl_init(const struct GfxWindowInitSettings *set) {
     if (!wnd || !ctx) {
         sysFatalError("Could not open SDL window with an OpenGL context of any supported version:\n%s", SDL_GetError());
     } else {
-        sysLogPrintf(LOG_NOTE, "SDL: created context");
+        sysLogPrintf(LOG_NOTE, "SDL: created OpenGL ES 3.2 context");
     }
 #endif
 
