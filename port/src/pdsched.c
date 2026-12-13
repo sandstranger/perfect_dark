@@ -242,12 +242,21 @@ void schedStartFrame(OSSched *sc)
 	videoStartFrame();
 }
 
+/**
+ * One audio frame per 60 Hz tick the game frame covered, but no more than AUDIO_MAX_FRAMES_PER_TICK: diffframe60 is
+ * not bounded, and after the app was in the background (or any long stall) it is the whole time since (up to the 91
+ * seconds osGetCount wraps at), so this synthesized up to 5500 frames in one go, freezing the resume for seconds, and
+ * the output queue (Audio.QueueLimit) dropped nearly all of it. Six frames are 0.1 s, past what a frame at 10 fps
+ * needs; the music just goes on from where it was after a longer stall.
+ */
+#define AUDIO_MAX_FRAMES_PER_TICK 6
+
 void schedAudioFrame(OSSched *sc)
 {
 	s32 i;
 
 	if (!g_SndDisabled) {
-		for (i = 0; i < g_Vars.diffframe60; i++) {
+		for (i = 0; i < g_Vars.diffframe60 && i < AUDIO_MAX_FRAMES_PER_TICK; i++) {
 			amgrFrame();
 			audioEndFrame();
 		}

@@ -505,6 +505,43 @@ void aResampleImpl(uint8_t flags, uint16_t pitch, RESAMPLE_STATE state, uint16_t
     memcpy(state + 8, in, 8 * sizeof(int16_t));
 }
 
+#if (HAS_NEON || HAS_SSE41) && !defined(PLATFORM_BIG_ENDIAN)
+/* aEnvMixerImpl's arithmetic eight samples at a time: a gain is clamp16((vol * v + 0x4000) >> 15), a mix
+   clamp16(out + ((in * gain) >> 15)), all in 32 bits and saturated back to 16 as clamp16 does. */
+#if HAS_NEON
+static inline int16x8_t envGain(int16x8_t vol, int16_t v) {
+    const int32x4_t round = vdupq_n_s32(0x4000);
+    const int32x4_t lo = vshrq_n_s32(vaddq_s32(vmull_n_s16(vget_low_s16(vol), v), round), 15);
+    const int32x4_t hi = vshrq_n_s32(vaddq_s32(vmull_n_s16(vget_high_s16(vol), v), round), 15);
+    return vcombine_s16(vqmovn_s32(lo), vqmovn_s32(hi));
+}
+
+static inline int16x8_t envMix(int16x8_t out, int16x8_t in, int16x8_t gain) {
+    const int32x4_t lo = vaddw_s16(vshrq_n_s32(vmull_s16(vget_low_s16(in), vget_low_s16(gain)), 15), vget_low_s16(out));
+    const int32x4_t hi = vaddw_s16(vshrq_n_s32(vmull_s16(vget_high_s16(in), vget_high_s16(gain)), 15), vget_high_s16(out));
+    return vcombine_s16(vqmovn_s32(lo), vqmovn_s32(hi));
+}
+#else
+static inline __m128i envGain(__m128i vol, int16_t v) {
+    const __m128i vv = _mm_set1_epi16(v);
+    const __m128i round = _mm_set1_epi32(0x4000);
+    const __m128i plo = _mm_mullo_epi16(vol, vv);
+    const __m128i phi = _mm_mulhi_epi16(vol, vv);
+    const __m128i lo = _mm_srai_epi32(_mm_add_epi32(_mm_unpacklo_epi16(plo, phi), round), 15);
+    const __m128i hi = _mm_srai_epi32(_mm_add_epi32(_mm_unpackhi_epi16(plo, phi), round), 15);
+    return _mm_packs_epi32(lo, hi);
+}
+
+static inline __m128i envMix(__m128i out, __m128i in, __m128i gain) {
+    const __m128i plo = _mm_mullo_epi16(in, gain);
+    const __m128i phi = _mm_mulhi_epi16(in, gain);
+    const __m128i lo = _mm_add_epi32(_mm_srai_epi32(_mm_unpacklo_epi16(plo, phi), 15), _mm_cvtepi16_epi32(out));
+    const __m128i hi = _mm_add_epi32(_mm_srai_epi32(_mm_unpackhi_epi16(plo, phi), 15), _mm_cvtepi16_epi32(_mm_srli_si128(out, 8)));
+    return _mm_packs_epi32(lo, hi);
+}
+#endif
+#endif
+
 void aEnvMixerImpl(uint8_t flags, ENVMIX_STATE state, int16_t rvol) {
     int16_t *in = BUF_S16(OFS_BASE);
     int16_t *dry[2] = {BUF_S16(OFS_MAIN_L), BUF_S16(OFS_MAIN_R)};
@@ -522,7 +559,6 @@ void aEnvMixerImpl(uint8_t flags, ENVMIX_STATE state, int16_t rvol) {
     rspa.vol[1] = rvol; // why the fuck is this here?
 
     // naudio uses a linear envelope
-    // TODO: sse/neon
 
     int32_t t[2], tgt[2], rate[2];
     int16_t voldry, volwet;
@@ -551,6 +587,45 @@ void aEnvMixerImpl(uint8_t flags, ENVMIX_STATE state, int16_t rvol) {
     #define XOR 1
     #endif
 
+#if (HAS_NEON || HAS_SSE41) && !defined(PLATFORM_BIG_ENDIAN)
+    /* Every voice's every sample went through the four gains and four mixes one at a time (the one part of the
+       mixer with no SIMD). The envelope is stepped per sample as below into vol[], the rest is done eight samples
+       at a time; the buffers hold sample i at i^1 (N64 word order), so the volumes are swapped in pairs to match
+       memory order. Same results, sample for sample. (NUM_SAMPLES is 23 times 8.) */
+    int16_t volbuf[2][NUM_SAMPLES];
+
+    for (int i = 0; i < nsamples; ++i) {
+        for (int j = 0; j < 2; ++j) {
+            t[j] += rate[j];
+            if ((rate[j] <= 0 && t[j] <= tgt[j]) || (rate[j] > 0 && t[j] >= tgt[j])) {
+                t[j] = tgt[j];
+                rate[j] = 0;
+            }
+            volbuf[j][i] = t[j] >> 16;
+        }
+    }
+
+    int16_t *outbuf[4] = {dry[0], dry[1], wet[0], wet[1]};
+    for (int m = 0; m < nsamples; m += 8) {
+#if HAS_NEON
+        const int16x8_t vol0 = vrev32q_s16(vld1q_s16(&volbuf[0][m]));
+        const int16x8_t vol1 = vrev32q_s16(vld1q_s16(&volbuf[1][m]));
+        const int16x8_t gains[4] = {envGain(vol0, voldry), envGain(vol1, voldry), envGain(vol0, volwet), envGain(vol1, volwet)};
+        const int16x8_t insamp = vld1q_s16(in + m);
+        for (int j = 0; j < 4; ++j) {
+            vst1q_s16(outbuf[j] + m, envMix(vld1q_s16(outbuf[j] + m), insamp, gains[j]));
+        }
+#else
+        const __m128i vol0 = _mm_shufflehi_epi16(_mm_shufflelo_epi16(_mm_loadu_si128((const __m128i *)&volbuf[0][m]), _MM_SHUFFLE(2, 3, 0, 1)), _MM_SHUFFLE(2, 3, 0, 1));
+        const __m128i vol1 = _mm_shufflehi_epi16(_mm_shufflelo_epi16(_mm_loadu_si128((const __m128i *)&volbuf[1][m]), _MM_SHUFFLE(2, 3, 0, 1)), _MM_SHUFFLE(2, 3, 0, 1));
+        const __m128i gains[4] = {envGain(vol0, voldry), envGain(vol1, voldry), envGain(vol0, volwet), envGain(vol1, volwet)};
+        const __m128i insamp = _mm_loadu_si128((const __m128i *)(in + m));
+        for (int j = 0; j < 4; ++j) {
+            _mm_storeu_si128((__m128i *)(outbuf[j] + m), envMix(_mm_loadu_si128((const __m128i *)(outbuf[j] + m)), insamp, gains[j]));
+        }
+#endif
+    }
+#else
     for (int i = 0; i < nsamples; ++i) {
         int16_t gain[4];
         int16_t vol[2];
@@ -580,6 +655,7 @@ void aEnvMixerImpl(uint8_t flags, ENVMIX_STATE state, int16_t rvol) {
             *outptr[j] = clamp16(*outptr[j] + ((insamp * gain[j]) >> 15));
         }
     }
+#endif
 
     #undef XOR
 
