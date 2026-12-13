@@ -19,6 +19,7 @@
 #include "gfx_cc.h"
 #include "gfx_rendering_api.h"
 #include "gfx_pc.h"
+#include "gfx_astc.h"
 
 using namespace std;
 
@@ -735,6 +736,10 @@ static void gfx_opengl_select_texture(int tile, GLuint texture_id, bool linear_f
 }
 
 static void gfx_opengl_upload_texture(const uint8_t* rgba32_buf, uint32_t width, uint32_t height, bool gen_mipmaps) {
+    // ASTC when the driver decodes it, with its own mipmaps (gfx_astc.h); else RGBA as before
+    if (gfx_astc_upload(rgba32_buf, width, height, gen_mipmaps || current_filter_mode == FILTER_THREE_POINT)) {
+        return;
+    }
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba32_buf);
 	if (gen_mipmaps || current_filter_mode == FILTER_THREE_POINT) {
 		glGenerateMipmap(GL_TEXTURE_2D);
@@ -987,6 +992,9 @@ static void gfx_opengl_init(void) {
         sysFatalError("Could not load OpenGL ES 3.2.\nReported version: %d.%d (%s)",
             GLVersion.major, GLVersion.minor, ver ? ver : "unknown");
     }
+
+    // ASTC textures when the driver decodes them (gfx_astc.h)
+    gfx_astc_init();
 
     if (!gfx_opengl_supports_shaders()) {
         sysLogPrintf(LOG_WARNING, "GL: GLSL 1.30 may be unsupported");
