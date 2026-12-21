@@ -50,9 +50,38 @@ struct Framebuffer {
 };
 
 // Multisampled render-to-texture (OpenGL ES, tile based GPUs: Mali, Adreno, PowerVR): MSAA without storing or resolving
-// samples in memory. Not on ANGLE, which keeps the multisampled renderbuffers resolved by blits.
+// samples in memory. ANGLE has it too (on the driver's VK_EXT_multisampled_render_to_single_sampled where there is one).
 static PFNGLFRAMEBUFFERTEXTURE2DMULTISAMPLEEXTPROC gl_msrtt_framebuffer_texture;
 static PFNGLRENDERBUFFERSTORAGEMULTISAMPLEEXTPROC gl_msrtt_renderbuffer_storage;
+
+// The tile sample count each color texture was last drawn with through multisampled render-to-texture, by name. Under
+// ANGLE (VK_EXT_multisampled_render_to_single_sampled, Adreno 830) a texture drawn with one count and attached with
+// another drew garbage over the whole picture after an MSAA change (DoomBFA, PREY): glTexImage2D of the same size and
+// format keeps the old image, so such a texture becomes a new one before the attach. The resolve's swap moves textures
+// between framebuffers: the count goes with the texture.
+static std::unordered_map<GLuint, GLsizei> msrtt_texture_samples;
+
+// Attaches tex (width x height, GL_RGB8) to the bound framebuffer's color multisampled on the tile, made again first if
+// it was drawn with another count of samples. The active unit's GL_TEXTURE_2D binding stays as it was (the new texture
+// in its place if it was the old one).
+static void gfx_opengl_msrtt_attach_color(GLuint& tex, GLsizei samples, uint32_t width, uint32_t height) {
+    auto it = msrtt_texture_samples.find(tex);
+    if (it != msrtt_texture_samples.end() && it->second != samples) {
+        msrtt_texture_samples.erase(it);
+        GLint bound = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound); // an MSAA change only
+        const GLuint old = tex;
+        glDeleteTextures(1, &tex);
+        glGenTextures(1, &tex);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, width, height, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glBindTexture(GL_TEXTURE_2D, (GLuint)bound == old ? tex : (GLuint)bound);
+    }
+    gl_msrtt_framebuffer_texture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0, samples);
+    msrtt_texture_samples[tex] = samples;
+}
 static GLint gl_msrtt_max_samples;
 
 static std::map<pair<uint64_t, uint32_t>, struct ShaderProgram> shader_program_pool;
@@ -1128,7 +1157,7 @@ static void gfx_opengl_update_framebuffer_parameters(int fb_id, uint32_t width, 
                     glBindTexture(GL_TEXTURE_2D, fb.clrbuf);
                     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, width, height, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
                     glBindTexture(GL_TEXTURE_2D, 0);
-                    gl_msrtt_framebuffer_texture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fb.clrbuf, 0, msrtt_samples);
+                    gfx_opengl_msrtt_attach_color(fb.clrbuf, msrtt_samples, width, height);
                 } else if (msaa_level <= 1) {
                     glBindTexture(GL_TEXTURE_2D, fb.clrbuf);
                     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, width, height, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
@@ -1144,6 +1173,12 @@ static void gfx_opengl_update_framebuffer_parameters(int fb_id, uint32_t width, 
 
             if (has_depth_buffer &&
                 (fb.width != width || fb.height != height || fb.msaa_level != msaa_level || !fb.has_depth_buffer)) {
+                if ((msrtt || fb.msrtt) && fb.has_depth_buffer && fb.msrtt_samples != msrtt_samples) {
+                    // a new depth renderbuffer for the new count of tile samples too, as the color texture
+                    glDeleteRenderbuffers(1, &fb.rbo); // (off the bound framebuffer: attached again below)
+                    glGenRenderbuffers(1, &fb.rbo);
+                    fb.has_depth_buffer = false;
+                }
                 glBindRenderbuffer(GL_RENDERBUFFER, fb.rbo);
                 if (msrtt) {
                     // tile memory only, like the color samples
@@ -1239,7 +1274,7 @@ void gfx_opengl_resolve_msaa_color_buffer(int fb_id_target, int fb_id_source) {
         // the next one into the other texture.
         std::swap(fb_src.clrbuf, fb_dst.clrbuf);
         glBindFramebuffer(GL_FRAMEBUFFER, fb_src.fbo);
-        gl_msrtt_framebuffer_texture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fb_src.clrbuf, 0, fb_src.msrtt_samples);
+        gfx_opengl_msrtt_attach_color(fb_src.clrbuf, fb_src.msrtt_samples, fb_src.width, fb_src.height);
         glBindFramebuffer(GL_FRAMEBUFFER, fb_dst.fbo);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fb_dst.clrbuf, 0);
         glBindFramebuffer(GL_FRAMEBUFFER, framebuffers[current_framebuffer].fbo);
